@@ -23,4 +23,4 @@ Shared Qualcomm SM8475 (Snapdragon 8+ Gen 1 / Cape) SoC configuration, drivers, 
 
 ## License
 
-BSD-2-Clause-Patent. See [LICENSE](LICENSE). Imported DTS, drivers, and patch files preserve their original licenses and authorship notices.
+BSD-2-Clause-Patent (aligned with `YouNiXNU/device_xiaomi_sheng`). See [LICENSE](LICENSE). Imported DTS, drivers, and patch files preserve their original licenses and authorship notices.
