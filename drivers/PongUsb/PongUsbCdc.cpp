@@ -9,9 +9,9 @@
 #include <kern/thread.h>
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
-#include "../PongPower/GeniI2c.h"
-#include "../PongPower/PongLowDma.h"
-#include "../PongPower/PongPlatformResources.h"
+#include "GeniI2c.h"
+#include "PongLowDma.h"
+#include "PongPlatformResources.h"
 #include "QcomRpmh.h"
 #include "Dwc3Registers.h"
 #include "PongUsbHardware.h"
@@ -75,7 +75,7 @@ extern "C" unsigned pong_mac_usb_snapshot(volatile char *output, unsigned capaci
     return count;
 }
 
-#include "../NativeUfs/SmmuTakeover.h"
+#include "SmmuTakeover.h"
 #include "PongUsbIdentityDma.h"
 
 namespace PongUsbCdc {

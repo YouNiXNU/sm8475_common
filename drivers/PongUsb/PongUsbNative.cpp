@@ -20,9 +20,9 @@
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #include <mach/kmod.h>
-#include "../PongPower/GeniI2c.h"
-#include "../PongPower/PongLowDma.h"
-#include "../PongPower/PongPlatformResources.h"
+#include "GeniI2c.h"
+#include "PongLowDma.h"
+#include "PongPlatformResources.h"
 #include "QcomRpmh.h"
 #include "Dwc3Registers.h"
 #include <arm/pmap.h>
@@ -35,7 +35,7 @@ extern "C" void PongUsbNativeStaticInit(void);
 extern "C" IOReturn pong_xdci_go_on_bus(AppleUSBXDCI *,bool);
 namespace PongUsbNative {
 static Map core,gcc,qscratch,smmu;
-#include "../NativeUfs/SmmuTakeover.h"
+#include "SmmuTakeover.h"
 #include "PongUsbPhy.h"
 static constexpr uint32_t Irq=133+32;
 static uint32_t irqCount;

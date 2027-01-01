@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "PongAdrenoCp.h"
-#include "../PongPower/PongPlatformResources.h"
+#include "PongPlatformResources.h"
 #include "PongAdrenoCpProfile.h"
 #include "PongAdrenoZap.h"
 #include "submit/NativeAdrenoSmmuContext.h"

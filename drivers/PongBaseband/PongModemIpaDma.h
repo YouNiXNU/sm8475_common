@@ -6,7 +6,7 @@
  * Retain descriptor/table/ring ownership after every uncertain command.
  */
 #include "../PongAdreno/ArmSmmu4K/ArmSmmu4KProgram.h"
-#include "../NativeUfs/SmmuTakeover.h"
+#include "SmmuTakeover.h"
 struct IpaCommandDma {
     Window gsi,smmu,registers;
     IOBufferMemoryDescriptor *memory=nullptr,*tables=nullptr;

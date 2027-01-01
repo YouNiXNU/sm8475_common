@@ -26,9 +26,9 @@ extern "C" {
 #include "PongIrisVideoCc.h"
 #include "QcomIrisMmu.h"
 #include "QcomIrisVpu.h"
-#include "../PongPower/PongPlatformResources.h"
-#include "../PongPower/QcomMdt.h"
-#include "../PongPower/QcomScm.h"
+#include "PongPlatformResources.h"
+#include "QcomMdt.h"
+#include "QcomScm.h"
 #include "QcomRpmh.h"
 
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));

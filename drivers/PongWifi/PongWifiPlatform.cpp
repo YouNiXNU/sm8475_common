@@ -18,7 +18,7 @@
 #include "../PongAdreno/ArmSmmu4K/ArmSmmu4KProgram.h"
 #include "PongWifiInputs.h"
 #include "QcomRpmh.h"
-#include "../PongPower/PongPlatformResources.h"
+#include "PongPlatformResources.h"
 extern "C" {
 boolean_t pmap_valid_page(ppnum_t);
 void pmap_set_cache_attributes(ppnum_t,unsigned int);
@@ -45,7 +45,7 @@ int pong_wifi_firmware_get(const char *,const uint8_t **,size_t *);
 }
 extern kmod_info_t g_kernel_kmod_info;
 namespace {
-#include "../NativeUfs/SmmuTakeover.h"
+#include "SmmuTakeover.h"
 constexpr uint64_t Iova=0xa0000000;
 constexpr unsigned MsiAddressLo=0x820, MsiAddressHi=0x824, MsiEnable=0x828, MsiMask=0x82c, MsiStatus=0x830;
 /* SM8450/SM8475 PCIe0: int_global_int=SPI140, msi0..7=SPI141..148, int_a..d=SPI149..152. */
