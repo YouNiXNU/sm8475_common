@@ -55,7 +55,7 @@ constexpr uint64_t kSmem = 0x80900000ull, kSmemSize = 0x200000ull;
 constexpr uint64_t kMutex = 0x1f40000ull + 3ull * 0x1000ull;
 constexpr uint64_t kCmdDb = 0x80860000ull, kCmdDbSize = 0x20000ull;
 constexpr uint64_t kCdspBase = 0x89900000ull, kCdspSize = 0x2000000ull;
-constexpr uint64_t kMetaFallbackBase = 0x9ee08000ull, kMetaFallbackSize = 0x8000ull;
+constexpr uint64_t kMetaFallbackBase = 0x9ee20000ull, kMetaFallbackSize = 0x8000ull;
 
 constexpr uint32_t kPasCdsp = 18u;
 constexpr uint32_t kRemotePid = 5u;
@@ -463,11 +463,27 @@ void serviceGlink() {
     }
 }
 
-bool dropProxyVotes(const QcomRpmhResource &cx, const QcomRpmhResource &mx) {
-    bool ok = true;
-    if (cx.address) ok = pong_rpmh_vote(cx.address, 0) && ok;
-    if (mx.address) ok = pong_rpmh_vote(mx.address, 0) && ok;
-    return ok;
+int maxCorner(const QcomRpmhResource &r, uint32_t *index) {
+    if (!r.level_count || !index) return QcomRpmhNoLevel;
+    // Match PongAdreno/PongWifi: hold the highest actual non-zero AUX corner on
+    // shared APSS DRV2 rails until XNU has a shared RPMh aggregator.
+    uint32_t best = 0;
+    uint16_t highest = r.levels[0];
+    for (uint32_t i = 1; i < r.level_count; ++i) {
+        if (r.levels[i] > highest) {
+            highest = r.levels[i];
+            best = i;
+        }
+    }
+    if (!highest) return QcomRpmhNoLevel;
+    *index = best;
+    return QcomRpmhOk;
+}
+
+bool dropProxyVotes(const QcomRpmhResource &, const QcomRpmhResource &) {
+    // cx.lvl/mxc.lvl/mx.lvl are shared on APSS DRV2 with GPU, DPU, Wi-Fi, Iris,
+    // and Modem. Without a shared RPMh aggregator, never write 0 to them.
+    return true;
 }
 
 void cdspWorker(void *, wait_result_t) {
@@ -665,10 +681,10 @@ void cdspWorker(void *, wait_result_t) {
             QcomRpmhResource xo = {}, mxPlain = {};
             const bool haveXo = (qcom_cmd_db_find(dbCopy, kCmdDbSize, "xo.lvl", &xo) == 0);
             const bool haveMxPlain = (qcom_cmd_db_find(dbCopy, kCmdDbSize, "mx.lvl", &mxPlain) == 0);
-            const int cxRc = haveCx ? qcom_rpmh_level_index(&cx, 384, &cxIdx) : -1;
-            const int mxRc = haveMx ? qcom_rpmh_level_index(&mx, 384, &mxIdx) : -1;
+            const int cxRc = haveCx ? maxCorner(cx, &cxIdx) : -1;
+            const int mxRc = haveMx ? maxCorner(mx, &mxIdx) : -1;
             uint32_t mxpIdx = 0;
-            const int mxpRc = haveMxPlain ? qcom_rpmh_level_index(&mxPlain, 384, &mxpIdx) : -1;
+            const int mxpRc = haveMxPlain ? maxCorner(mxPlain, &mxpIdx) : -1;
             IOLog("PongCdsp: cmd-db cx=%d(addr=%#x,cnt=%u,idx=%u,lvl=%u,rc=%d) mxc=%d(addr=%#x,cnt=%u,idx=%u,lvl=%u,rc=%d) mx=%d(%#x,%u) xo=%d(%#x)\n",
                   haveCx ? 1 : 0, cx.address, cx.level_count, cxIdx, cxIdx < cx.level_count ? cx.levels[cxIdx] : 0u, cxRc,
                   haveMx ? 1 : 0, mx.address, mx.level_count, mxIdx, mxIdx < mx.level_count ? mx.levels[mxIdx] : 0u, mxRc,

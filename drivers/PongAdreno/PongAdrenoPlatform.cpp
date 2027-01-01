@@ -18,6 +18,7 @@
 #include "PongAdrenoSmmu.h"
 #include "PongAdrenoRegisters.h"
 #include "PongAdrenoCp.h"
+#include "PongPlatformResources.h"
 
 extern "C" const uint8_t PongAdrenoGmuFirmware[];
 extern "C" const size_t PongAdrenoGmuFirmwareBytes;
@@ -106,8 +107,16 @@ static unsigned retained_corner(const PongPowerResource &rail)
     }
     return index;
 }
+struct RpmhLockGuard {
+    bool locked;
+    RpmhLockGuard() : locked(pong_rpmh_lock()) {}
+    ~RpmhLockGuard() { if (locked) pong_rpmh_unlock(); }
+};
 static bool vote_parents(const PongPowerInputs &in)
 {
+    // Serialize the entire TCS3 transaction against TCS4 rawVote() under powerLock.
+    RpmhLockGuard guard;
+    if (!guard.locked) { record("FAIL RPMh lock", 1); return false; }
     // Pong live DT: APSS DRV2, TCS layout sleep0..2, active3..4, wake5..6.
     // Only active TCS3 is leased here. Sleep/wake and other drivers are intact.
     uint32_t caps=rd(rsc,0xc);
@@ -175,6 +184,8 @@ static bool vote_parents(const PongPowerInputs &in)
 }
 static bool tcs3_send_pair(const char *tag,uint32_t a0,uint32_t v0,uint32_t a1,uint32_t v1)
 {
+    RpmhLockGuard guard;
+    if (!guard.locked) return false;
     uint32_t caps=rd(rsc,0x0c);
     unsigned count=(caps>>12)&63,ncpt=(caps>>27)&31;
     if(count<8 || ncpt<2)return false;

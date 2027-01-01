@@ -226,12 +226,19 @@ bool rails() {
     auto *copy=static_cast<uint8_t *>(IOMallocData(0x20000));if(!copy){db.close();return false;}
     for(unsigned i=0;i<0x20000;i+=4){uint32_t w=*reinterpret_cast<volatile uint32_t *>(db.va+i);memcpy(copy+i,&w,4);}
     db.close();bool ready=true;
-    const char *resources[]={"cx.lvl","mss.lvl"};
-    for(const char *name:resources) {
+    const struct { const char *name; bool keepMax; } resources[]={{"cx.lvl",true},{"mss.lvl",false}};
+    for(const auto &req:resources) {
         QcomRpmhResource resource{};uint32_t level=0;
-        if(qcom_cmd_db_find(copy,0x20000,name,&resource)||qcom_rpmh_level_index(&resource,384,&level)||
-           !pong_rpmh_vote(resource.address,level)){ready=false;break;}
-        IOLog("PongModem: actual proxy %s level=384 index=%u\n",name,level);
+        if(qcom_cmd_db_find(copy,0x20000,req.name,&resource)||!resource.level_count){ready=false;break;}
+        uint32_t target=384;
+        if(req.keepMax) {
+            // Keep shared cx.lvl at the highest actual AUX corner (do not downgrade GPU/Wi-Fi).
+            for(unsigned i=1;i<resource.level_count;i++)if(resource.levels[i]>resource.levels[level])level=i;
+            if(!resource.levels[level]){ready=false;break;}
+            target=resource.levels[level];
+        } else if(qcom_rpmh_level_index(&resource,384,&level)){ready=false;break;}
+        if(!pong_rpmh_vote(resource.address,level)){ready=false;break;}
+        IOLog("PongModem: actual proxy %s level=%u index=%u\n",req.name,target,level);
     }
     QcomRpmhResource xo{};
     if(ready)ready=!qcom_cmd_db_find(copy,0x20000,"xo.lvl",&xo)&&pong_rpmh_vote(xo.address,3);

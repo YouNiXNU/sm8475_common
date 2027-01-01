@@ -221,6 +221,8 @@ struct ScmResult { int64_t x0; uint64_t x1; };
 ScmResult scmCall(uint32_t svc, uint32_t cmd, unsigned count,
                   uint64_t a, uint64_t b, uint64_t c, uint64_t d, unsigned rwSecond = 0) {
     ScmResult res = {-1, 0};
+    if (!pong_scm_call_lock()) return res;
+    struct ScmSession { ~ScmSession() { pong_scm_call_unlock(); } } session;
     const uint32_t arginfo = qcom_scm_args(count, 0, rwSecond ? QCOM_SCM_RW : 0, 0);
     for (unsigned busy = 0; busy < 20; ++busy) {
         uint64_t fn = qcom_scm_fn(svc, cmd), sess = 0;
@@ -372,12 +374,22 @@ bool voteRails() {
     const int rCx = qcom_cmd_db_find(db, kCmdDbSize, "cx.lvl", &cx);
     const int rMm0 = qcom_cmd_db_find(db, kCmdDbSize, "MM0", &mm0);
     const int rMm1 = qcom_cmd_db_find(db, kCmdDbSize, "MM1", &mm1);
+    auto maxCorner = [](const QcomRpmhResource &res, uint32_t *index) -> bool {
+        if (!res.level_count || !index) return false;
+        uint32_t best = 0;
+        for (unsigned i = 1; i < res.level_count; ++i)
+            if (res.levels[i] > res.levels[best]) best = i;
+        if (!res.levels[best]) return false;
+        *index = best;
+        return true;
+    };
     bool ok = true;
-    if (!rMxc && !qcom_rpmh_level_index(&mxc, kLevelNominal, &mxcIdx)) ok = ok && pong_rpmh_vote(mxc.address, mxcIdx);
+    // Shared APSS DRV2 rails (mxc.lvl, cx.lvl) must not be lowered below other consumers.
+    if (!rMxc && maxCorner(mxc, &mxcIdx)) ok = ok && pong_rpmh_vote(mxc.address, mxcIdx);
     else ok = false;
     if (!rMmcx && !qcom_rpmh_level_index(&mmcx, kLevelNominal, &mmcxIdx)) ok = ok && pong_rpmh_vote(mmcx.address, mmcxIdx);
     else ok = false;
-    if (!rCx && !qcom_rpmh_level_index(&cx, kLevelNominal, &cxIdx)) (void)pong_rpmh_vote(cx.address, cxIdx);
+    if (!rCx && maxCorner(cx, &cxIdx)) (void)pong_rpmh_vote(cx.address, cxIdx);
     if (!rMm0) (void)pong_rpmh_vote(mm0.address, (1u << 30) | (1u << 29) | (1u << 14) | 1u);
     if (!rMm1) ok = ok && pong_rpmh_vote(mm1.address, (1u << 30) | (1u << 29) | 1u);
     IOFreeData(db, kCmdDbSize);
