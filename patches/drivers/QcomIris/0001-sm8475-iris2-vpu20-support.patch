@@ -1,0 +1,346 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] sm8475: add Iris 2 (vpu20) support to QcomIris
+
+Applies cleanly on UniXNU/QcomIris 3944d594347d39c4723e6fb41ac37018483e13e5.
+---
+diff -ruN '--exclude=.git' '--exclude=deps' '--exclude=README.md' a/include/QcomIrisCore.h b/include/QcomIrisCore.h
+--- a/include/QcomIrisCore.h	2027-01-01 01:01:37.282906305 +0800
++++ b/include/QcomIrisCore.h	2027-01-01 01:01:37.050621929 +0800
+@@ -57,6 +57,7 @@
+     volatile uint32_t *sfr;
+     uint32_t sfr_device_addr;
+     unsigned num_vpp_pipe;
++    unsigned vpu_gen;                 /* 2 for Iris 2 (vpu20), 3 for Iris 3 (vpu30, default) */
+     enum qcom_iris_core_state state;
+     bool powered, suspended;
+     unsigned usage;                   /* runtime PM usage count */
+@@ -75,6 +76,7 @@
+ 
+ void qcom_iris_core_setup(struct qcom_iris_core *, const struct qcom_iris_core_ops *, const struct qcom_iris_vpu_io *,
+                           const struct qcom_iris_queues *, volatile uint32_t *sfr, uint32_t sfr_device_addr, unsigned num_vpp_pipe);
++void qcom_iris_core_set_vpu_gen(struct qcom_iris_core *, unsigned vpu_gen);
+ /* iris_core_init with iris_wait_for_system_response: 0 once the firmware answered the init, the state otherwise. The caller holds
+  * a get around it and puts after, as iris_open does, so an idle core power-collapses after the autosuspend delay. */
+ int qcom_iris_core_init(struct qcom_iris_core *);
+diff -ruN '--exclude=.git' '--exclude=deps' '--exclude=README.md' a/include/QcomIrisMmu.h b/include/QcomIrisMmu.h
+--- a/include/QcomIrisMmu.h	2027-01-01 01:01:37.282906305 +0800
++++ b/include/QcomIrisMmu.h	2027-01-01 01:01:37.050621929 +0800
+@@ -28,6 +28,7 @@
+     ArmSmmu4KContextConfig context;
+     ArmSmmu4KIo io;
+     unsigned bank, poll_budget;
++    unsigned writeback, shareability;
+     bool programmed, poisoned;
+     ArmSmmu4KRange *ranges;                                      /* every mapped range, sorted by IOVA */
+     size_t count, capacity;
+@@ -40,6 +41,16 @@
+  * output_bits: the SMMU's output address size (ID2.OAS). Errno-style results. */
+ int qcom_iris_mmu_prepare(struct qcom_iris_mmu *, const struct qcom_iris_mmu_memory *, const ArmSmmu4KTablePages *,
+                           const ArmSmmu4KLiveVisibility *, unsigned output_bits);
++struct qcom_iris_mmu_options {
++    unsigned coherent_walk;    /* 1=inner WBWA table walk, 0=outer NC */
++    unsigned polled_faults;    /* 1=mask context fault IRQ, poll FSR */
++    unsigned shared_asid;      /* 1=ASIDPNE off (e.g. SM8475 apps SMMU) */
++    unsigned ignore_top_byte;  /* 1=TBI0/TBI1 on (e.g. SM8475 apps SMMU) */
++    unsigned writeback;        /* 1=normal WB/WA leaf, 0=normal NC leaf */
++    unsigned shareability;     /* 3=inner-shareable, 2=outer-shareable */
++};
++/* Overrides default VPU3/SM8550 context & leaf attributes between prepare and program. */
++void qcom_iris_mmu_configure(struct qcom_iris_mmu *, const struct qcom_iris_mmu_options *);
+ /* Programs and enables the disabled context bank (the caller picked it with its ASID and routes the streams afterwards). */
+ int qcom_iris_mmu_program(struct qcom_iris_mmu *, const ArmSmmu4KIo *, unsigned bank, unsigned asid, unsigned poll_budget);
+ /* Maps the segments, in order, at one fresh device range aligned to align (a power of two, at least 4 KiB). */
+diff -ruN '--exclude=.git' '--exclude=deps' '--exclude=README.md' a/include/QcomIrisSession.h b/include/QcomIrisSession.h
+--- a/include/QcomIrisSession.h	2027-01-01 01:01:37.282906305 +0800
++++ b/include/QcomIrisSession.h	2027-01-01 01:01:37.050621929 +0800
+@@ -123,6 +123,7 @@
+     enum qcom_iris_session_state state;
+     uint32_t sub_state;
+     uint32_t num_vpp_pipe;
++    uint32_t vpu_gen;
+     /* decoder: src the bitstream, dst NV12; encoder: src NV12 (raw), dst the bitstream */
+     uint32_t src_width, src_height, dst_width, dst_height;
+     uint32_t crop_left, crop_top, crop_width, crop_height;
+@@ -148,6 +149,8 @@
+ /* iris_vdec_inst_init / iris_venc_inst_init and iris_session_init_caps. num_vpp_pipe: 4 on SM8550. */
+ void qcom_iris_session_init(struct qcom_iris_session *, const struct qcom_iris_session_ops *, uint32_t *header_id, uint32_t *packet_id,
+                             uint32_t session_id, bool encoder, enum qcom_iris_codec codec, uint32_t num_vpp_pipe);
++/* Optional VPU generation override (default 3; VPU2 HFI_CMD_RESUME uses HFI_PAYLOAD_NONE). */
++void qcom_iris_session_set_vpu_gen(struct qcom_iris_session *, uint32_t vpu_gen);
+ /* iris_hfi_gen2_session_open: OPEN, the codec and (decoder) no default header. */
+ int qcom_iris_session_open(struct qcom_iris_session *);
+ /* iris_hfi_gen2_session_close, waiting for the firmware's answer; then every internal buffer is released. */
+diff -ruN '--exclude=.git' '--exclude=deps' '--exclude=README.md' a/include/QcomIrisVpu.h b/include/QcomIrisVpu.h
+--- a/include/QcomIrisVpu.h	2027-01-01 01:01:37.282906305 +0800
++++ b/include/QcomIrisVpu.h	2027-01-01 01:01:37.050621929 +0800
+@@ -39,10 +39,15 @@
+ enum qcom_iris_pc qcom_iris_vpu_pc_state(const struct qcom_iris_vpu_io *);
+ /* after the power-collapse command: PC_READY and WFI polled */
+ bool qcom_iris_vpu_pc_wait(const struct qcom_iris_vpu_io *);
++/* iris_vpu2_ops / iris_vpu_power_off_hw: VPU2 skips VPU3's per-pipe NOC reset handshake. */
++void qcom_iris_vpu2_power_off_hardware(const struct qcom_iris_vpu_io *);
+ /* iris_vpu3_power_off_hardware's register part; the caller then turns the core clock and MVS0 off (iris_vpu_power_off_hw). */
+ void qcom_iris_vpu3_power_off_hardware(const struct qcom_iris_vpu_io *, unsigned num_vpp_pipe);
+ /* iris_vpu_power_off_controller's register part; the caller then turns the controller clocks and MVS0C off. */
+ void qcom_iris_vpu_power_off_controller(const struct qcom_iris_vpu_io *);
++/* Snapshot key wrapper/CPU_CS registers for timeout diagnostics. */
++void qcom_iris_vpu_diag(const struct qcom_iris_vpu_io *, uint32_t *ctrl_status, uint32_t *wrap_intr,
++                        uint32_t *tz_cpu, uint32_t *ctl_axi, uint32_t *h2x);
+ #ifdef __cplusplus
+ }
+ #endif
+diff -ruN '--exclude=.git' '--exclude=deps' '--exclude=README.md' a/kernel/IrisMedia.cpp b/kernel/IrisMedia.cpp
+--- a/kernel/IrisMedia.cpp	2027-01-01 01:01:37.282906305 +0800
++++ b/kernel/IrisMedia.cpp	2027-01-01 01:01:37.050621929 +0800
+@@ -333,6 +333,7 @@
+     qcom_iris_session_init(&m->iris, &m->ops, &core->header_id, &core->packet_id, qcom_iris_core_session_id(core), false, m->codec,
+                            core->num_vpp_pipe);
+ #endif
++    qcom_iris_session_set_vpu_gen(&m->iris, core->vpu_gen);
+     if (qcom_iris_core_add_session(core, &m->iris)) return Ebusy;
+     m->added = true;
+     if (qcom_iris_session_open(&m->iris)) return Eio;
+@@ -702,6 +703,7 @@
+         Slot &slot = m->out[i];
+         if (!slot.mapped || !slot.queued) continue;
+         if (qcom_iris_session_queue_output(&m->iris, i, slot.map.iova + (slot.map.offset & 4095), slot.length)) { slot.queued = false; return Eio; }
++        iris_media_stats[10] = iris_media_stats[10] + 1;
+     }
+     return 0;
+ }
+@@ -731,7 +733,10 @@
+         /* iris_vdec_start_cmd: the output buffers the client holds queued go back to the firmware. */
+         for (unsigned i = 0; i < m->outCount; ++i) {
+             Slot &slot = m->out[i];
+-            if (slot.mapped && slot.queued) qcom_iris_session_queue_output(&m->iris, i, slot.map.iova + (slot.map.offset & 4095), slot.length);
++            if (slot.mapped && slot.queued &&
++                !qcom_iris_session_queue_output(&m->iris, i, slot.map.iova + (slot.map.offset & 4095), slot.length)) {
++                iris_media_stats[10] = iris_media_stats[10] + 1;
++            }
+         }
+         return 0;
+     }
+diff -ruN '--exclude=.git' '--exclude=deps' '--exclude=README.md' a/src/IrisCore.c b/src/IrisCore.c
+--- a/src/IrisCore.c	2027-01-01 01:01:37.284423149 +0800
++++ b/src/IrisCore.c	2027-01-01 01:01:37.051963221 +0800
+@@ -20,10 +20,16 @@
+     c->sfr = sfr;
+     c->sfr_device_addr = sfr_device_addr;
+     c->num_vpp_pipe = num_vpp_pipe;
++    c->vpu_gen = 3;
+     c->state = QcomIrisCoreDeinit;
+     c->next_session_id = 1;
+ }
+ 
++void qcom_iris_core_set_vpu_gen(struct qcom_iris_core *c, unsigned vpu_gen)
++{
++    c->vpu_gen = vpu_gen;
++}
++
+ /* iris_vpu_power_on: the clock rate is fixed by the platform (one level, never lowered) */
+ static int power_on(struct qcom_iris_core *c)
+ {
+@@ -46,7 +52,8 @@
+ static void power_off(struct qcom_iris_core *c)
+ {
+     if (!c->powered) return;
+-    qcom_iris_vpu3_power_off_hardware(&c->vpu, c->num_vpp_pipe);
++    if (c->vpu_gen >= 3) qcom_iris_vpu3_power_off_hardware(&c->vpu, c->num_vpp_pipe);
++    else qcom_iris_vpu2_power_off_hardware(&c->vpu);
+     c->ops->power_off_hardware(c->ops->context);
+     qcom_iris_vpu_power_off_controller(&c->vpu);
+     c->ops->power_off_controller(c->ops->context);
+diff -ruN '--exclude=.git' '--exclude=deps' '--exclude=README.md' a/src/IrisHfi.c b/src/IrisHfi.c
+--- a/src/IrisHfi.c	2027-01-01 01:01:37.284423149 +0800
++++ b/src/IrisHfi.c	2027-01-01 01:01:37.051963221 +0800
+@@ -9,7 +9,13 @@
+ static void copy_in(volatile uint8_t *to, const uint8_t *from, uint32_t n) {for (uint32_t i = 0; i < n; ++i) to[i] = from[i];}
+ static void copy_out(uint8_t *to, const volatile uint8_t *from, uint32_t n) {for (uint32_t i = 0; i < n; ++i) to[i] = from[i];}
+ static void zero(volatile uint8_t *p, size_t n) {for (size_t i = 0; i < n; ++i) p[i] = 0;}
+-static void barrier(void) {__atomic_thread_fence(__ATOMIC_SEQ_CST); __asm__ volatile("dsb sy" ::: "memory");}
++static void barrier(void)
++{
++    __atomic_thread_fence(__ATOMIC_SEQ_CST);
++#if defined(__aarch64__)
++    __asm__ volatile("dsb sy" ::: "memory");
++#endif
++}
+ 
+ static volatile struct qcom_iris_queue_table *table(const struct qcom_iris_queues *q)
+ {
+diff -ruN '--exclude=.git' '--exclude=deps' '--exclude=README.md' a/src/IrisMmu.c b/src/IrisMmu.c
+--- a/src/IrisMmu.c	2027-01-01 01:01:37.284423149 +0800
++++ b/src/IrisMmu.c	2027-01-01 01:01:37.051963221 +0800
+@@ -7,7 +7,6 @@
+ #include <errno.h>
+ #endif
+ 
+-static const ArmSmmu4KRange attributes = {0, 0, 0, ArmSmmu4KRead | ArmSmmu4KWrite, 1, 3};
+ 
+ static int status_errno(ArmSmmu4KStatus s)
+ {
+@@ -54,12 +53,25 @@
+     m->last_status = s;
+     if (s != ArmSmmu4KSuccess) {m->poisoned = true; return status_errno(s);}
+     /* Table walks are not cache coherent on this SMMU (the board's other apps SMMU domains walk outer non-cacheable). */
++    m->writeback = 1;
++    m->shareability = 3;
+     m->context = (ArmSmmu4KContextConfig){.lower = &m->arena.config, .lower_tables = &m->state.tables, .asid = 0,
+                                           .coherent_walk = 0, .stall_on_fault = 0, .continue_after_fault = 1};
+     qcom_iris_iova_init(&m->iova, QCOM_IRIS_IOVA_BASE, QCOM_IRIS_IOVA_END);
+     return 0;
+ }
+ 
++void qcom_iris_mmu_configure(struct qcom_iris_mmu *m, const struct qcom_iris_mmu_options *opts)
++{
++    if (!m || !opts || m->programmed) return;
++    m->context.coherent_walk = opts->coherent_walk ? 1u : 0u;
++    m->context.polled_faults = opts->polled_faults ? 1u : 0u;
++    m->context.shared_asid = opts->shared_asid ? 1u : 0u;
++    m->context.ignore_top_byte = opts->ignore_top_byte ? 1u : 0u;
++    m->writeback = opts->writeback ? 1u : 0u;
++    m->shareability = opts->shareability == 2u ? 2u : 3u;
++}
++
+ int qcom_iris_mmu_program(struct qcom_iris_mmu *m, const ArmSmmu4KIo *io, unsigned bank, unsigned asid, unsigned poll_budget)
+ {
+     if (!io || m->programmed || m->poisoned || !m->state.prepared || asid > 0xffff || !poll_budget) return -EINVAL;
+@@ -119,7 +131,7 @@
+         if (n && m->changes[n - 1].physical + m->changes[n - 1].bytes == segments[i].physical) {
+             m->changes[n - 1].bytes += segments[i].bytes;
+         } else {
+-            m->changes[n] = attributes;
++            m->changes[n] = (ArmSmmu4KRange){0, 0, 0, ArmSmmu4KRead | ArmSmmu4KWrite, m->writeback, m->shareability};
+             m->changes[n].iova = at;
+             m->changes[n].physical = segments[i].physical;
+             m->changes[n].bytes = segments[i].bytes;
+diff -ruN '--exclude=.git' '--exclude=deps' '--exclude=README.md' a/src/IrisSession.c b/src/IrisSession.c
+--- a/src/IrisSession.c	2027-01-01 01:01:37.284423149 +0800
++++ b/src/IrisSession.c	2027-01-01 01:01:37.051963221 +0800
+@@ -367,6 +367,7 @@
+     s->encoder = encoder;
+     s->codec = codec;
+     s->num_vpp_pipe = num_vpp_pipe;
++    s->vpu_gen = 3;
+     s->state = QcomIrisDeinit;
+     s->frame_rate = 30;
+     s->operating_rate = 30;
+@@ -384,6 +385,11 @@
+     s->output_min_count = 4;
+ }
+ 
++void qcom_iris_session_set_vpu_gen(struct qcom_iris_session *s, uint32_t vpu_gen)
++{
++    s->vpu_gen = vpu_gen;
++}
++
+ /* ---- internal buffers (iris_buffer.c) ---- */
+ static struct qcom_iris_buffer_query query(const struct qcom_iris_session *s)
+ {
+@@ -478,8 +484,8 @@
+     b.data_size = data_size;
+     b.flags = flags | HFI_BUF_HOST_FLAGS_CB_NON_SECURE | (release ? HFI_BUF_HOST_FLAG_RELEASE : 0);
+     b.timestamp = timestamp;
+-    if (type == QcomIrisBufComv && !release) {
+-        /* iris_hfi_gen2_set_num_comv */
++    if (type == QcomIrisBufComv && !release && s->vpu_gen >= 3) {
++        /* iris_hfi_gen2_set_num_comv (VPU3+ property; VPU2 rejects 0x03000193) */
+         const uint32_t comv = s->fw_min_count ? s->fw_min_count : s->output_min_count;
+         const int r = property_u32(s, HFI_PROP_COMV_BUFFER_COUNT, HFI_PORT_BITSTREAM, HFI_PAYLOAD_U32, comv);
+         if (r) return r;
+@@ -658,7 +664,9 @@
+     case HFI_PROP_AV1_SUPER_BLOCK_ENABLED:
+         s->src_subcr.super_block = cap_value(s, QcomIrisCapSuperBlock);
+         return property_u32(s, type, port_of(s, true), HFI_PAYLOAD_U32_ENUM, s->src_subcr.super_block);
+-    case HFI_PROP_OPB_ENABLE: return property_u32(s, type, port, HFI_PAYLOAD_U32, 1);   /* NV12 output: split mode */
++    case HFI_PROP_OPB_ENABLE:
++        /* VPU2 enables OPB/VPSS automatically from linear HFI_PROP_COLOR_FORMAT and rejects 0x03000184; VPU3+ requires it. */
++        return s->vpu_gen >= 3 ? property_u32(s, type, port, HFI_PAYLOAD_U32, 1) : 0;
+     case HFI_PROP_COLOR_FORMAT:   /* iris_hfi_gen2_set_colorformat: NV12, or P010 for a 10-bit stream (linear, as NV12) */
+         return property_u32(s, type, port, HFI_PAYLOAD_U32_ENUM,
+                             !s->encoder && s->caps[QcomIrisCapBitDepth].value == BIT_DEPTH_10 ? HFI_COLOR_FMT_P010 : HFI_COLOR_FMT_NV12);
+@@ -792,7 +800,14 @@
+ }
+ static int resume(struct qcom_iris_session *s, bool input, uint32_t what)
+ {
+-    return command(s, HFI_CMD_RESUME, HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_INTR_REQUIRED, port_of(s, input), HFI_PAYLOAD_U32, &what, 4);
++    /* VPU2 (vpu20_4v, SM8450/SM8475) vCmd_ParseC2Command requires HFI_PAYLOAD_NONE (0 bytes) for HFI_CMD_RESUME;
++     * VPU3+ (SM8550+) takes HFI_PAYLOAD_U32 naming HFI_CMD_SETTINGS_CHANGE / HFI_CMD_DRAIN. */
++    if (s->vpu_gen < 3) {
++        return command(s, HFI_CMD_RESUME, HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_INTR_REQUIRED,
++                       port_of(s, input), HFI_PAYLOAD_NONE, NULL, 0);
++    }
++    return command(s, HFI_CMD_RESUME, HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_INTR_REQUIRED,
++                   port_of(s, input), HFI_PAYLOAD_U32, &what, 4);
+ }
+ static bool change_sub_state(struct qcom_iris_session *s, uint32_t clear, uint32_t set)
+ {
+@@ -928,8 +943,11 @@
+     if (r) return r;
+     if (s->sub_state & QcomIrisSubOutputPause) clear |= QcomIrisSubOutputPause;
+     streamon(s, false);
++    if (s->state == QcomIrisStreaming) {
++        r = queue_internal(s, QcomIrisBufDpb);
++        if (r) return r;
++    }
+     change_sub_state(s, clear, 0);
+-    if (s->state == QcomIrisStreaming) r = queue_internal(s, QcomIrisBufDpb);
+     return r;
+ }
+ 
+diff -ruN '--exclude=.git' '--exclude=deps' '--exclude=README.md' a/src/IrisVpu.c b/src/IrisVpu.c
+--- a/src/IrisVpu.c	2027-01-01 01:01:37.284423149 +0800
++++ b/src/IrisVpu.c	2027-01-01 01:01:37.051963221 +0800
+@@ -71,6 +71,11 @@
+ 
+ void qcom_iris_vpu_preset(const struct qcom_iris_vpu_io *io)
+ {
++    /* On Iris 2 (e.g. SM8475), bootloader may leave CTL AXI/CTL clocks halted after reset. */
++    if (rd(io, WRAPPER_TZ_CTL_AXI_CLOCK_CONFIG) & (CTL_AXI_CLK_HALT | CTL_CLK_HALT)) {
++        wr(io, WRAPPER_TZ_CTL_AXI_CLOCK_CONFIG, 0);
++        io->delay_us(io->context, 20);
++    }
+     wr(io, WRAPPER_PRESET, 0);
+     wr(io, WRAPPER_INTR_MASK, rd(io, WRAPPER_INTR_MASK) & ~(WRAPPER_INTR_MASK_A2HWD | WRAPPER_INTR_MASK_A2HCPU));
+ }
+@@ -122,6 +127,11 @@
+     return poll(io, CTRL_STATUS, CTRL_STATUS_PC_READY, CTRL_STATUS_PC_READY, 250, 2500) && poll(io, WRAPPER_TZ_CPU_STATUS, 1, 1, 250, 2500);
+ }
+ 
++void qcom_iris_vpu2_power_off_hardware(const struct qcom_iris_vpu_io *io)
++{
++    (void)io;
++}
++
+ void qcom_iris_vpu3_power_off_hardware(const struct qcom_iris_vpu_io *io, unsigned pipes)
+ {
+     if (!(rd(io, WRAPPER_CORE_POWER_STATUS) & 2)) return;   /* iris_vpu3x_hw_power_collapsed */
+@@ -151,3 +161,13 @@
+     wr(io, WRAPPER_TZ_QNS4PDXFIFO_RESET, 0);
+     wr(io, WRAPPER_TZ_CTL_AXI_CLOCK_CONFIG, 0);
+ }
++
++void qcom_iris_vpu_diag(const struct qcom_iris_vpu_io *io, uint32_t *ctrl_status, uint32_t *wrap_intr,
++                        uint32_t *tz_cpu, uint32_t *ctl_axi, uint32_t *h2x)
++{
++    if (ctrl_status) *ctrl_status = rd(io, CTRL_STATUS);
++    if (wrap_intr) *wrap_intr = rd(io, WRAPPER_INTR_STATUS);
++    if (tz_cpu) *tz_cpu = rd(io, WRAPPER_TZ_CPU_STATUS);
++    if (ctl_axi) *ctl_axi = rd(io, WRAPPER_TZ_CTL_AXI_CLOCK_CONFIG);
++    if (h2x) *h2x = rd(io, CPU_CS_H2XSOFTINTEN);
++}
+diff -ruN '--exclude=.git' '--exclude=deps' '--exclude=README.md' a/tests/media_host.cpp b/tests/media_host.cpp
+--- a/tests/media_host.cpp	2027-01-01 01:01:37.285099123 +0800
++++ b/tests/media_host.cpp	2027-01-01 01:01:37.052659835 +0800
+@@ -55,9 +55,10 @@
+ void qcom_iris_session_init(struct qcom_iris_session *s, const struct qcom_iris_session_ops *o, uint32_t *, uint32_t *, uint32_t id, bool,
+                             enum qcom_iris_codec codec, uint32_t pipes) {
+     memset(s, 0, sizeof *s);
+-    s->ops = o; s->session_id = id; s->codec = codec; s->num_vpp_pipe = pipes; s->state = QcomIrisDeinit;
++    s->ops = o; s->session_id = id; s->codec = codec; s->num_vpp_pipe = pipes; s->vpu_gen = 3; s->state = QcomIrisDeinit;
+     session = s; ops = o;
+ }
++void qcom_iris_session_set_vpu_gen(struct qcom_iris_session *s, uint32_t vpu_gen) { s->vpu_gen = vpu_gen; }
+ int qcom_iris_session_open(struct qcom_iris_session *s) { ++asked.open; s->state = QcomIrisInit; return 0; }
+ int qcom_iris_session_close(struct qcom_iris_session *s) { ++asked.close; s->state = QcomIrisDeinit; return 0; }
+ int qcom_iris_decoder_set_format(struct qcom_iris_session *, uint32_t, uint32_t) { ++asked.format; return 0; }
